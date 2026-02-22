@@ -864,17 +864,6 @@ if st.session_state.show_success and st.session_state.last_record:
     st.session_state.show_success = False
     st.success("✅ **Task submitted successfully!**")
 
-    with st.expander("Final Submission Checklist", expanded=False):
-        st.markdown("""
-- [x] Citations include specific page numbers
-- [x] Supporting facts snippet is complete and standalone
-- [x] Question is answerable using only extracted facts
-- [x] Answer is specific with proper units
-- [x] No PII included
-""")
-        if st.session_state.last_record.get("category") in ("B", "C"):
-            st.markdown("- [x] All calculations shown step-by-step")
-
     st.markdown("#### Submitted Record (JSON Preview)")
     st.markdown(
         f'<div class="json-preview">{json.dumps(st.session_state.last_record, indent=2)}</div>',
