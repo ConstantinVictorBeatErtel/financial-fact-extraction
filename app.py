@@ -1,6 +1,8 @@
 import streamlit as st
 import json, string, random, time as _time
 from datetime import datetime
+import pandas as pd
+from companies_data import COMPANIES_DATA
 
 st.set_page_config(page_title="DataAnnotation · Financial Fact Extraction", page_icon="📊", layout="wide")
 
@@ -155,6 +157,21 @@ EXAMPLE_C = r"""
 **Step 4 — Reasoning:** All six calculation steps derived from snippet. Fully self-contained.
 """
 
+# ─── Company Data (hardcoded from CSV) ────────────────────────────────────────
+# Columns in the same order as the sample CSV for download
+COMPANY_CSV_DOWNLOAD_COLUMNS = [
+    "Ticker", "Name", "Sector", "Asset Class", "Market Value", "Weight (%)",
+    "Notional Value", "Quantity", "Price", "Location", "Exchange", "Currency",
+    "FX Rate", "Market Currency", "Accrual Date", "MarketCap", "Broad_Sector", "Tier", "CIK",
+]
+
+def load_company_csv():
+    """Load company list from hardcoded data; returns (DataFrame, None)."""
+    df = pd.DataFrame(COMPANIES_DATA)
+    # Normalize column names (strip spaces)
+    df.columns = df.columns.str.strip()
+    return df, None
+
 # ─── Company / Filing List with REAL financial data ───────────────────────────
 COMPANY_FILINGS = [
     {"document_id": "DOC_AAPL_10K_20240928", "ticker": "AAPL", "company_name": "Apple Inc.", "filing_type": "10-K", "filing_date": "2024-10-31", "sec_url": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=AAPL&type=10-K",
@@ -229,14 +246,33 @@ COMPANY_FILINGS = [
      ], "unit_note": "(In millions, except per share data)"}},
 ]
 
-# Group filings by company
+# Group filings by company; merge with CSV when available for Tier/Sector
 def get_companies():
     companies = {}
     for f in COMPANY_FILINGS:
         t = f["ticker"]
         if t not in companies:
-            companies[t] = {"ticker": t, "company_name": f["company_name"], "filings": []}
+            companies[t] = {"ticker": t, "company_name": f["company_name"], "sector": None, "tier": None, "filings": []}
         companies[t]["filings"].append(f)
+    csv_df, _ = load_company_csv()
+    if csv_df is not None:
+        # Normalize CSV columns (sample uses Name, Sector, Tier)
+        name_col = "Name" if "Name" in csv_df.columns else "Company Name"
+        for _, row in csv_df.iterrows():
+            ticker = str(row.get("Ticker", "")).strip()
+            if not ticker:
+                continue
+            if ticker not in companies:
+                companies[ticker] = {
+                    "ticker": ticker,
+                    "company_name": row.get(name_col, ticker),
+                    "sector": row.get("Sector"),
+                    "tier": row.get("Tier"),
+                    "filings": [],
+                }
+            else:
+                companies[ticker]["sector"] = companies[ticker]["sector"] or row.get("Sector")
+                companies[ticker]["tier"] = companies[ticker]["tier"] or row.get("Tier")
     return companies
 
 # ─── Filing HTML — realistic SEC PDF look ─────────────────────────────────────
@@ -433,25 +469,50 @@ elif st.session_state.step == 1:
     show_example()
     st.markdown("---")
 
-    # Company List with download — use full list from CSV
+    # Company List with download — use full list from CSV (sample format)
     companies = get_companies()
+    full_df, csv_err = load_company_csv()
     with st.expander("Document Check - View Full Company List", expanded=False):
-        import pandas as pd
-        try:
-            full_df = pd.read_csv("/Users/ConstiX/Downloads/llm_500_sec_sample.csv")
-            display_df = full_df[["Ticker", "Name", "Sector"]].copy()
-            display_df.columns = ["Ticker", "Company Name", "Sector"]
+        if full_df is not None:
+            display_cols = [c for c in ["Ticker", "Name", "Sector", "Tier"] if c in full_df.columns]
+            display_df = full_df[display_cols].copy()
+            if "Name" in display_df.columns:
+                display_df = display_df.rename(columns={"Name": "Company Name"})
             st.dataframe(display_df, use_container_width=True, hide_index=True)
-            csv = display_df.to_csv(index=False)
-        except Exception:
-            df = pd.DataFrame(COMPANY_FILINGS)[["ticker","company_name","filing_type","filing_date","document_id"]]
+            # Download in exact sample format (all columns in order)
+            download_cols = [c for c in COMPANY_CSV_DOWNLOAD_COLUMNS if c in full_df.columns]
+            download_df = full_df[download_cols] if download_cols else full_df
+            csv = download_df.to_csv(index=False)
+        else:
+            df = pd.DataFrame(COMPANY_FILINGS)[["ticker", "company_name", "filing_type", "filing_date", "document_id"]]
             st.dataframe(df, use_container_width=True, hide_index=True)
             csv = df.to_csv(index=False)
         st.download_button("Download Company List (CSV)", csv, "company_list.csv", "text/csv")
 
-    # Step 1: Company search
+    # Step 1: Company search - only show companies with filings
     st.markdown("#### Search Company")
-    company_options = [f"{t} - {d['company_name']}" for t, d in companies.items()]
+    # Filter to only companies that have filings
+    companies_with_filings = {t: d for t, d in companies.items() if d.get("filings")}
+    # Get unique Tier/Sector values from companies with filings
+    unique_tiers = sorted({d.get("tier") for d in companies_with_filings.values() if d.get("tier") is not None})
+    unique_sectors = sorted({d.get("sector") for d in companies_with_filings.values() if d.get("sector") is not None})
+    # Add Tier/Sector filters above the selectbox
+    if unique_tiers or unique_sectors:
+        col_t, col_s = st.columns(2)
+        with col_t:
+            selected_tiers = st.multiselect("Filter by Tier", options=unique_tiers, default=None, key="filter_tier", placeholder="All tiers")
+        with col_s:
+            selected_sectors = st.multiselect("Filter by Sector", options=unique_sectors, default=None, key="filter_sector", placeholder="All sectors")
+    else:
+        selected_tiers = []
+        selected_sectors = []
+    # Apply Tier/Sector filters
+    filtered = companies_with_filings.copy()
+    if selected_tiers:
+        filtered = {t: d for t, d in filtered.items() if d.get("tier") in selected_tiers}
+    if selected_sectors:
+        filtered = {t: d for t, d in filtered.items() if d.get("sector") in selected_sectors}
+    company_options = [f"{t} - {d['company_name']}" for t, d in filtered.items()]
     if c["short"] in ("A", "B"):
         company_sel = st.selectbox("Look up by ticker or company name", options=company_options, index=None, placeholder="Type a ticker or name (e.g. AAPL or Apple)...")
         if company_sel:
